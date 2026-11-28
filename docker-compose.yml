@@ -1,0 +1,160 @@
+name: ai-platform
+
+# Model backends are chosen in .env (see .env.example):
+#   LLM_ENGINE=sim|ollama   simulated GPU, or a real model served by Ollama on the host
+#   EMBEDDINGS=hash|ollama  feature-hashing embeddings, or a real embedding model
+x-app-env: &app-env
+  REDIS_URL: redis://redis:6379/0
+  DATABASE_URL: postgresql://ai:ai@postgres:5432/ai
+  EMBEDDINGS: ${EMBEDDINGS:-hash}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-nomic-embed-text}
+  OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+
+# Lets containers reach Ollama on the host on Linux too (built in on Docker Desktop).
+x-host: &host-gateway
+  extra_hosts: ["host.docker.internal:host-gateway"]
+
+services:
+  # ---------------------------------------------------------------- edge
+  nginx:
+    image: nginx:1.27.5-alpine  # >= 1.27.3 for upstream `resolve`
+    ports: ["${API_PORT:-8088}:80"]
+    volumes:
+      - ./services/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./services/nginx/proxy_gateway.conf:/etc/nginx/proxy_gateway.conf:ro
+      - ./services/ui:/usr/share/nginx/html:ro
+    depends_on:
+      gateway: { condition: service_healthy }
+
+  # Traffic generator driven from the control-room UI (Start / Stop / presets).
+  loadgen:
+    build: { context: ./services, dockerfile: loadgen/Dockerfile }
+
+  # ------------------------------------------------------------- app tier
+  gateway:
+    build: { context: ./services, dockerfile: gateway/Dockerfile }
+    deploy: { replicas: 3 }
+    environment:
+      <<: *app-env
+      LLM_SMALL_URL: http://llm-small:8000
+      LLM_LARGE_URL: http://llm-large:8000
+      RATE_LIMIT_RPS: ${RATE_LIMIT_RPS:-50}
+      RATE_LIMIT_BURST: ${RATE_LIMIT_BURST:-100}
+      SEMANTIC_THRESHOLD: ${SEMANTIC_THRESHOLD:-0.90}
+      ADMIN_ENABLED: ${ADMIN_ENABLED:-true}
+      LLM_TIMEOUT_S: ${LLM_TIMEOUT_S:-60}
+    <<: *host-gateway
+    depends_on:
+      redis: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+      llm-small: { condition: service_healthy }
+      llm-large: { condition: service_healthy }
+
+  worker:
+    build: { context: ./services, dockerfile: worker/Dockerfile }
+    deploy: { replicas: 2 }
+    environment: *app-env
+    <<: *host-gateway
+    depends_on:
+      redis: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+
+  # ------------------------------------------------------- inference fleet
+  # Same image, two "hardware profiles". ENGINE=sim: the large model is ~3x
+  # slower per decode step and fits fewer sequences in its KV cache.
+  # ENGINE=ollama: each server fronts a real model running on the host GPU.
+  llm-small:
+    build: { context: ./services, dockerfile: inference/Dockerfile }
+    ports: ["${LLM_SMALL_PORT:-8101}:8000"]
+    <<: *host-gateway
+    environment:
+      MODEL_NAME: small
+      ENGINE: ${LLM_ENGINE:-sim}
+      OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+      OLLAMA_MODEL: ${SMALL_MODEL:-qwen2.5:0.5b}
+      MAX_CONCURRENCY: ${OLLAMA_PARALLEL:-4}
+      MAX_QUEUE: ${LLM_MAX_QUEUE:-512}
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+      BATCH_MODE: continuous
+      MAX_BATCH_SIZE: 32
+      KV_CACHE_TOKENS: 16384
+      DECODE_BASE_MS: 12
+      DECODE_MS_PER_SEQ: 0.6
+      PREFILL_MS_PER_TOKEN: 0.05
+
+  llm-large:
+    build: { context: ./services, dockerfile: inference/Dockerfile }
+    ports: ["${LLM_LARGE_PORT:-8102}:8000"]
+    <<: *host-gateway
+    environment:
+      MODEL_NAME: large
+      ENGINE: ${LLM_ENGINE:-sim}
+      OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+      OLLAMA_MODEL: ${LARGE_MODEL:-qwen2.5:1.5b}
+      MAX_CONCURRENCY: ${OLLAMA_PARALLEL:-4}
+      MAX_QUEUE: ${LLM_MAX_QUEUE:-512}
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+      BATCH_MODE: continuous
+      MAX_BATCH_SIZE: 16
+      KV_CACHE_TOKENS: 8192
+      DECODE_BASE_MS: 35
+      DECODE_MS_PER_SEQ: 2.0
+      PREFILL_MS_PER_TOKEN: 0.2
+
+  # ----------------------------------------------------------- data tier
+  redis:
+    image: redis:7.4-alpine
+    # volatile-lru: under memory pressure evict only keys with a TTL (cache
+    # entries, rate-limit buckets), never the ingestion stream or job records.
+    command: ["redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "volatile-lru", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      retries: 20
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: ai
+      POSTGRES_PASSWORD: ai
+      POSTGRES_DB: ai
+    ports: ["${POSTGRES_PORT:-5433}:5432"]
+    volumes:
+      - ./services/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ai -d ai"]
+      interval: 3s
+      retries: 20
+
+  # -------------------------------------------------------- observability
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    ports: ["${PROMETHEUS_PORT:-9090}:9090"]
+    volumes:
+      - ./services/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+
+  # Distributed tracing: OTLP in, trace storage + UI out (in-memory, demo-sized).
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    ports: ["${JAEGER_PORT:-16686}:16686"]
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+      SPAN_STORAGE_TYPE: memory
+      MEMORY_MAX_TRACES: "20000"
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    ports: ["${GRAFANA_PORT:-3001}:3000"]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/ai-platform.json
+    volumes:
+      - ./services/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./services/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on: [prometheus]
+
+volumes:
+  pgdata:

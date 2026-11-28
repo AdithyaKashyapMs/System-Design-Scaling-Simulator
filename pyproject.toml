@@ -1,0 +1,19 @@
+[project]
+name = "ai-platform-at-scale"
+version = "1.0.0"
+description = "System design playground: an LLM serving platform with load balancing, caching, routing, rate limiting, RAG and observability."
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = ["simulator"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["aicommon", "gateway", "inference", "worker"]

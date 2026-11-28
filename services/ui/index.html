@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI Platform Control Room</title>
+  <meta name="description" content="Live control room for a distributed LLM serving platform: architecture, traffic, caching, routing, GPU batching and chaos testing.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%233987e5'/%3E%3Cpath d='M8 21l5-10 4 7 3-4 4 7' stroke='white' stroke-width='2.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8"/><path d="M8 21l5-10 4 7 3-4 4 7"/></svg>
+      <div>
+        <div class="brand-title">AI Platform at Scale</div>
+        <div class="brand-sub">System design control room</div>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <span id="conn" class="pill pill-wait" role="status"><span class="dot"></span><span id="conn-text">Connecting…</span></span>
+      <a class="link" href="/docs" target="_blank" rel="noopener">API docs</a>
+      <a class="link" id="grafana-link" href="#" target="_blank" rel="noopener">Grafana</a>
+      <button id="theme-toggle" class="icon-btn" aria-label="Toggle light and dark theme" title="Toggle theme">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main>
+    <!-- Filter row: scopes every chart below -->
+    <div class="filter-row">
+      <div class="segmented" role="radiogroup" aria-label="Time window" id="window-select">
+        <button role="radio" data-window="120">2 min</button>
+        <button role="radio" data-window="300" aria-checked="true">5 min</button>
+        <button role="radio" data-window="900">15 min</button>
+      </div>
+      <span class="filter-note" id="updated">–</span>
+    </div>
+
+    <section class="kpis" aria-label="Key metrics">
+      <article class="kpi" data-kpi="rps"><div class="kpi-label">Throughput</div><div class="kpi-value"><span>–</span><small>req/s</small></div><svg class="spark" preserveAspectRatio="none"></svg><div class="kpi-sub"></div></article>
+      <article class="kpi" data-kpi="p99"><div class="kpi-label">p99 latency · chat</div><div class="kpi-value"><span>–</span><small>ms</small></div><svg class="spark" preserveAspectRatio="none"></svg><div class="kpi-sub"></div></article>
+      <article class="kpi" data-kpi="hit"><div class="kpi-label">Cache hit rate</div><div class="kpi-value"><span>–</span><small>%</small></div><svg class="spark" preserveAspectRatio="none"></svg><div class="kpi-sub"></div></article>
+      <article class="kpi" data-kpi="tps"><div class="kpi-label">LLM output</div><div class="kpi-value"><span>–</span><small>tok/s</small></div><svg class="spark" preserveAspectRatio="none"></svg><div class="kpi-sub"></div></article>
+      <article class="kpi" data-kpi="cost"><div class="kpi-label">Estimated spend</div><div class="kpi-value"><span>–</span><small>$/hr</small></div><svg class="spark" preserveAspectRatio="none"></svg><div class="kpi-sub"></div></article>
+      <article class="kpi" data-kpi="err"><div class="kpi-label">Server errors</div><div class="kpi-value"><span>–</span><small>%</small></div><svg class="spark" preserveAspectRatio="none"></svg><div class="kpi-sub"></div></article>
+    </section>
+
+    <section class="row row-arch">
+      <article class="card arch-card">
+        <header class="card-head">
+          <div>
+            <h2>Live architecture</h2>
+            <p class="card-sub">Every dot is real traffic. Thickness follows request rate; colour follows where it goes.</p>
+          </div>
+          <div class="legend" aria-label="Flow legend">
+            <span><i class="key-dot" style="--c: var(--s1)"></i>small model</span>
+            <span><i class="key-dot" style="--c: var(--s2)"></i>large model</span>
+            <span><i class="key-dot" style="--c: var(--s3)"></i>cache hit</span>
+          </div>
+        </header>
+        <div class="arch-wrap"><svg id="arch" viewBox="10 30 980 440" role="img" aria-label="Live architecture diagram"></svg></div>
+      </article>
+
+      <aside class="card control-card">
+        <header class="card-head"><div><h2>Traffic generator</h2><p class="card-sub">Open-loop load from the <code>loadgen</code> service</p></div></header>
+        <div class="presets" id="presets" role="radiogroup" aria-label="Traffic preset">
+          <button role="radio" data-preset="realistic" aria-checked="true"><b>Realistic</b><span>mixed traffic</span></button>
+          <button role="radio" data-preset="viral"><b>Viral question</b><span>cache heaven</span></button>
+          <button role="radio" data-preset="reasoning"><b>Reasoning heavy</b><span>large model</span></button>
+          <button role="radio" data-preset="rag"><b>RAG</b><span>vector search</span></button>
+        </div>
+        <label class="slider">
+          <span class="slider-top"><span>Arrival rate</span><b id="rps-value">20 req/s</b></span>
+          <input type="range" id="rps" min="1" max="120" value="20">
+        </label>
+        <label class="slider">
+          <span class="slider-top"><span>Paid users <small class="muted">(scheduled first)</small></span><b id="paid-value">20%</b></span>
+          <input type="range" id="paid-share" min="0" max="100" step="5" value="20">
+        </label>
+        <label class="switch"><input type="checkbox" id="single-key"><span class="track"></span><span>One API key <small>(trips the rate limiter)</small></span></label>
+        <button id="gen-toggle" class="btn btn-primary btn-block">Start traffic</button>
+        <div class="gen-status" id="gen-status">Idle</div>
+
+        <div class="divider"></div>
+        <h3>Chaos lab</h3>
+        <label class="switch"><input type="checkbox" id="chaos-large"><span class="track"></span><span>Large model outage <small>(100% 503s)</small></span></label>
+        <div class="field-label">GPU scheduler</div>
+        <div class="segmented segmented-block" role="radiogroup" aria-label="Batching mode" id="mode-select">
+          <button role="radio" data-mode="continuous" aria-checked="true">Continuous batching</button>
+          <button role="radio" data-mode="static">Static batching</button>
+        </div>
+        <button id="flush" class="btn btn-ghost btn-block">Flush caches</button>
+        <p class="hint" id="chaos-hint">Try it: start traffic, then break the large model. Breakers open, traffic degrades to the small model, and clients see no errors.</p>
+      </aside>
+    </section>
+
+    <section class="row row-3">
+      <article class="card chart-card" id="chart-latency"></article>
+      <article class="card chart-card" id="chart-outcomes"></article>
+      <article class="card chart-card" id="chart-cache"></article>
+    </section>
+
+    <section class="row row-3">
+      <article class="card chart-card" id="chart-tokens"></article>
+      <article class="card chart-card" id="chart-ttft"></article>
+      <article class="card chart-card" id="chart-replicas"></article>
+    </section>
+
+    <section class="row row-trace">
+      <article class="card chart-card" id="chart-tiers"></article>
+      <article class="card trace-card" id="trace-card">
+        <header class="card-head">
+          <div>
+            <h2>Request trace</h2>
+            <p class="card-sub" id="trace-sub">Click any row in the live request feed, or "View trace" in the playground, to see where its time went.</p>
+          </div>
+          <a class="link" id="trace-jaeger" href="#" target="_blank" rel="noopener" hidden>Open in Jaeger ↗</a>
+        </header>
+        <div class="legend" id="trace-legend">
+          <span><i class="key-rect" style="--c: var(--s3)"></i>gateway</span>
+          <span><i class="key-rect" style="--c: var(--s1)"></i>llm-small</span>
+          <span><i class="key-rect" style="--c: var(--s2)"></i>llm-large</span>
+          <span><i class="key-rect" style="--c: var(--muted)"></i>worker</span>
+        </div>
+        <div class="trace-body" id="trace-body"><div class="trace-empty">No trace selected yet.</div></div>
+      </article>
+    </section>
+
+    <section class="row row-2">
+      <article class="card gpu-card" id="gpu-small"></article>
+      <article class="card gpu-card" id="gpu-large"></article>
+    </section>
+
+    <section class="row row-2 row-bottom">
+      <article class="card playground">
+        <header class="card-head">
+          <div><h2>Playground</h2><p class="card-sub">Talk to the platform through nginx, exactly like a client would</p></div>
+          <div class="segmented" role="tablist" id="pg-tabs">
+            <button role="tab" data-tab="chat" aria-selected="true">Chat</button>
+            <button role="tab" data-tab="rag">RAG</button>
+          </div>
+        </header>
+
+        <div class="pg-pane" data-pane="chat">
+          <div class="examples" id="chat-examples">
+            <button>What is a load balancer?</button>
+            <button>Explain load balancers</button>
+            <button>Design a URL shortener for 100M users</button>
+          </div>
+          <form id="chat-form" class="composer">
+            <textarea id="chat-input" rows="2" placeholder="Ask something…" required>What is a load balancer?</textarea>
+            <div class="composer-row">
+              <select id="chat-model" aria-label="Model"><option value="auto">Auto-route</option><option value="small">Small</option><option value="large">Large</option></select>
+              <label class="check"><input type="checkbox" id="chat-stream" checked> Stream tokens</label>
+              <button class="btn btn-primary" type="submit">Send</button>
+            </div>
+          </form>
+          <div class="answer" id="chat-answer" aria-live="polite"><span class="placeholder">Responses appear here. Send the same question twice to watch the cache kick in.</span></div>
+          <div class="chips" id="chat-meta"></div>
+        </div>
+
+        <div class="pg-pane" data-pane="rag" hidden>
+          <div class="examples" id="rag-examples">
+            <button>How does continuous batching improve GPU throughput?</button>
+            <button>What is a cache stampede?</button>
+            <button>When does a circuit breaker go half-open?</button>
+          </div>
+          <form id="rag-form" class="composer">
+            <textarea id="rag-input" rows="2" required>How does continuous batching improve GPU throughput?</textarea>
+            <div class="composer-row"><span class="hint">Run <code>make seed</code> first to load the knowledge base.</span><button class="btn btn-primary" type="submit">Ask</button></div>
+          </form>
+          <div class="chips" id="rag-meta"></div>
+          <ol class="sources" id="rag-sources"></ol>
+        </div>
+      </article>
+
+      <article class="card feed-card">
+        <header class="card-head"><div><h2>Live request feed</h2><p class="card-sub">Latest requests from the traffic generator. Click a row to trace it.</p></div></header>
+        <div class="table-wrap">
+          <table class="feed">
+            <thead><tr><th>Time</th><th>Tier</th><th>Type</th><th>Model</th><th>Cache</th><th>Status</th><th class="num">Latency</th></tr></thead>
+            <tbody id="feed-body"><tr><td colspan="7" class="empty">Start traffic to see requests flow.</td></tr></tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+
+    <footer class="foot">Built with FastAPI · nginx · Redis · Postgres + pgvector · Prometheus · Ollama. <span id="engine-note"></span></footer>
+  </main>
+
+  <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+  <script src="/charts.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

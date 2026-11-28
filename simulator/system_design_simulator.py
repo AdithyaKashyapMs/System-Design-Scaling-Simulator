@@ -410,7 +410,7 @@ class MessageQueue:
     def _worker(self) -> None: # This method defines the behavior of a worker thread that processes messages from the queue. It runs in a loop, checking for new messages to process while the _workers_running flag is set to True. When a message is retrieved from the queue, it simulates processing by sleeping for the specified processing time, then records the result of the processing in a thread-safe manner.
         while self._workers_running:  # Continue running as long as the _workers_running flag is True.
             try:
-                msg = self._queue.get(timeout=0.1) # Attempt to retrieve a message from the queue with a timeout of 0.1 seconds. If no message is available, a queue.Empty exception will be raised.
+                self._queue.get(timeout=0.1) # Attempt to retrieve a message from the queue with a timeout of 0.1 seconds. If no message is available, a queue.Empty exception will be raised.
                 jitter = random.uniform(0.5, 1.5)  # Generate a random jitter value between 0.5 and 1.5 to simulate variability in processing time.
                 latency = self.processing_time_ms * jitter  # Calculate the simulated processing latency by multiplying the base processing time by the jitter value.
                 time.sleep(latency / 1000.0)  # Sleep for the calculated latency in seconds
@@ -625,7 +625,7 @@ def print_theory(title: str, content: str) -> None:
 
 
 def print_lead_engineer(content: str) -> None:
-    print(f"\n  [LEAD ENGINEER TALKING POINTS]")
+    print("\n  [LEAD ENGINEER TALKING POINTS]")
     print(f"  {'-' * 60}")
     for line in content.strip().split("\n"):
         print(f"  {line}")
@@ -848,7 +848,7 @@ def stage_async_and_protection() -> None:
             allowed += 1
         else:
             rejected += 1
-    print(f"  300 requests sent instantly:")
+    print("  300 requests sent instantly:")
     print(f"    Allowed: {allowed}")
     print(f"    Rejected: {rejected}")
     print("\n  [SIMULATION] Circuit breaker protecting from failing service...")

@@ -1,0 +1,100 @@
+{
+  "batching": {
+    "static": {
+      "mode": "static",
+      "wall_s": 49.48,
+      "output_tok_per_s": 407,
+      "avg_batch_size": 7.83,
+      "ttft_p50_ms": 9122.9,
+      "ttft_p99_ms": 10857.7,
+      "short_req_p50_ms": 9560.9,
+      "errors": 0
+    },
+    "continuous": {
+      "mode": "continuous",
+      "wall_s": 24.2,
+      "output_tok_per_s": 833,
+      "avg_batch_size": 24.5,
+      "ttft_p50_ms": 1629.5,
+      "ttft_p99_ms": 5495.1,
+      "short_req_p50_ms": 2151.7,
+      "errors": 0
+    }
+  },
+  "caching": {
+    "no cache": {
+      "config": "no cache",
+      "requests": 600,
+      "ok": 600,
+      "errors": 0,
+      "throughput_rps": 14.4,
+      "p50_ms": 2188.9,
+      "p95_ms": 2397.6,
+      "p99_ms": 2473.0,
+      "llm_calls": 600,
+      "hit_rate": "0%",
+      "exact/semantic/coalesced": "0/0/0",
+      "cost_usd": 0.00824
+    },
+    "exact + semantic cache": {
+      "config": "exact + semantic cache",
+      "requests": 600,
+      "ok": 600,
+      "errors": 0,
+      "throughput_rps": 77.7,
+      "p50_ms": 46.6,
+      "p95_ms": 2222.2,
+      "p99_ms": 2333.1,
+      "llm_calls": 85,
+      "hit_rate": "86%",
+      "exact/semantic/coalesced": "442/59/14",
+      "cost_usd": 0.00117
+    }
+  },
+  "routing": {
+    "always large": {
+      "config": "always large",
+      "requests": 300,
+      "ok": 300,
+      "errors": 0,
+      "throughput_rps": 3.5,
+      "p50_ms": 8943.0,
+      "p95_ms": 9063.8,
+      "p99_ms": 9198.6,
+      "served_by_small": "0%",
+      "cost_usd": 0.0647
+    },
+    "auto routing": {
+      "config": "auto routing",
+      "requests": 300,
+      "ok": 300,
+      "errors": 0,
+      "throughput_rps": 9.8,
+      "p50_ms": 1384.9,
+      "p95_ms": 7076.2,
+      "p99_ms": 8789.2,
+      "served_by_small": "65%",
+      "cost_usd": 0.0266
+    }
+  },
+  "ratelimit": {
+    "requests": 400,
+    "allowed": 166,
+    "rejected_429": 234,
+    "wall_s": 1.39,
+    "other": 0,
+    "gateway_replicas": 2
+  },
+  "resilience": {
+    "requests": 120,
+    "ok": 120,
+    "errors": 0,
+    "throughput_rps": 24.5,
+    "p50_ms": 320.4,
+    "p95_ms": 359.6,
+    "p99_ms": 363.4,
+    "degraded_to_small": 120,
+    "replicas_with_open_breaker": "2/2",
+    "breaker_trips": 2
+  }
+}
