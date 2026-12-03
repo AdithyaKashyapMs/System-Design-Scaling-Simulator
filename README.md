@@ -4,7 +4,7 @@
 
 It runs in two modes from the same code: **real models** (Qwen 2.5 0.5B / 1.5B and nomic-embed-text, served by Ollama on the Apple GPU) or a **simulated GPU** for CI and machines without Ollama.
 
-One `docker compose up` starts 13 containers. Every design decision below has a benchmark that shows its effect, and a **live control room** at http://localhost:8088 lets you drive traffic, break things, and watch the system react.
+One `docker compose up` starts 14 containers. Every design decision below has a benchmark that shows its effect, and a **live control room** at http://localhost:8088 lets you drive traffic, break things, and watch the system react.
 
 ### The control room
 
@@ -78,7 +78,7 @@ Measured on one laptop with `make bench` in simulator mode ([full report](bench/
 | **Continuous batching** (300 mixed-length requests, 1 GPU) | static batching: 407 tok/s, short-request p50 9.6 s | 833 tok/s, short-request p50 2.2 s | **2.0x throughput, 4.4x lower latency for short requests** |
 | **Two-tier caching** (600 Zipf-distributed requests, 5 phrasings per topic) | 600 LLM calls, p50 2,189 ms, 14 req/s | 85 LLM calls, p50 47 ms, 78 req/s | **86% fewer LLM calls, 47x lower p50, 5.4x throughput** |
 | **Cost-aware routing** (65% simple / 35% complex) | all on large model: $0.0647, p50 8.9 s | 65% on small: $0.0266, p50 1.4 s | **59% lower spend, 6.5x lower p50** |
-| **Distributed rate limiting** (400 burst requests, one key, 3 replicas) | limit 50 req/s, burst 100 | 166 allowed vs ~169 theoretical max | **exact global limit across replicas** |
+| **Distributed rate limiting** (400 burst requests, one key, spread over 2 replicas) | limit 50 req/s, burst 100 | 166 allowed vs ~169 theoretical max | **exact global limit across replicas** |
 | **Circuit breaker + fallback** (large model 100% failing) | without fallback: every request fails | 120/120 served by small, `degraded: true` | **0 client errors during a full backend outage** |
 <!-- RESULTS:END -->
 
@@ -158,7 +158,7 @@ make down up seed
 - **Semantic-cache false positives.** "Summarise incident **a3f9c1**" and "…incident **7be204**" embed as almost the same sentence, so the semantic cache returned incident A's answer for incident B. That's a correctness bug, not a stale answer. Prompts containing identifiers (ticket IDs, hashes, years, order numbers) now use the exact cache only.
 - **"Busy" is not "broken".** Deliberate load shedding (503) was counted as a backend failure, so circuit breakers tripped and then rejected *everyone*, including the paid tier the shedding was protecting. Shed responses now carry `X-Load-Shed` and don't count against the breaker (0 trips afterwards, down from repeated trips).
 - **Priority inversion via request coalescing.** Concurrent identical misses share one LLM call. A paid request riding on a *free* leader's call inherited that call's shedding. Paid requests now only follow paid leaders; free ones can ride along on either.
-- **A bug only tracing could find.** Paid requests were still being shed as free. The trace showed inference rejecting a paid request in 0.3 ms as `free`: the chat handler's `tier` variable (customer tier) was overwritten by the *cache* tier (`"miss"`), which normalised to `free`. Each function was correct in isolation; the bug only existed end to end. **After the fix: paid 97.2% vs free 12.2% success at 2x overload (from ~55% for both).**
+- **A bug only tracing could find.** Paid requests were still being shed as free. The trace showed inference rejecting a paid request in 0.3 ms as `free`: the chat handler's `tier` variable (customer tier) was overwritten by the *cache* tier (`"miss"`), which normalised to `free`. Each function was correct in isolation; the bug only existed end to end. **After the fix: paid 97.2% vs free 12.2% success at 2x overload (before: paid 54.9%, free 40.2%).**
 - **Capacity.** A laptop GPU serves about 4 req/s on the small model and 1 req/s on the large one. Above that the right behaviour is fast shedding plus caching, not an ever-growing queue.
 - **Semantic cache threshold.** With real embeddings, paraphrases score 0.92–0.97, but "design a chat app for 5M users" vs "for 100M users" scores 0.85. Those need different answers, so the 0.90 threshold correctly keeps them apart.
 
@@ -169,7 +169,7 @@ make down up seed
 Requirements: Docker Desktop and Python 3.11+.
 
 ```bash
-make up          # build + start 13 containers (simulated models unless .env says otherwise)
+make up          # build + start 14 containers (simulated models unless .env says otherwise)
 make seed        # ingest the system-design knowledge base (RAG demo)
 make smoke       # 15 end-to-end checks
 make dev bench   # local venv, then run all 5 experiments -> bench/results/results.md
